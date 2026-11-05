@@ -6,6 +6,20 @@ Built for the Meta Global AI Developer Hackathon (Indie Developer track).
 
 > **Not a hazard forecast.** The terrain is synthetic and the flow model is purely geometric. Nothing here estimates real-world risk, probability, or timing.
 
+## Project status
+
+| Component | Status |
+| --- | --- |
+| Terrain generation, flow-path simulation, 2D/3D visualization | **Working**; covered by unit tests |
+| Meta Model API analysis | **Implemented but not yet verified with a real response.** API credentials had not arrived by the submission deadline. |
+
+What has and hasn't been verified for the Meta integration:
+
+- The endpoint, auth header, and request format follow the official Meta Model API docs.
+- A live request to `https://api.meta.ai/v1/responses` with an invalid key returned `HTTP 401`. This confirms the endpoint is reachable and that the app shows the error instead of a fake answer.
+- Request construction, response parsing, no-key behaviour, and error handling are unit-tested against mocked HTTP responses.
+- **Not verified:** a successful authenticated call and parsing of a real model response. Until a key is configured, the app labels AI analysis as *unavailable* and shows no AI-generated text.
+
 ---
 
 ## What it does
@@ -124,7 +138,7 @@ python -m pytest -q
 2. Switch to **South-west flank (toward closed basin)** and run it. The path ends at a **local minimum** inside the closed basin.
 3. Keep **Trace 8 neighbouring sources** on to see the sensitivity paths (pale lines). Note how many distinct end cells they reach.
 4. Open the **3D terrain** tab to see the path draped on the surface.
-5. Press **Generate Meta AI analysis** for a grounded interpretation that cites the computed values.
+5. With `MODEL_API_KEY` configured, press **Generate Meta AI analysis** for a grounded interpretation that cites the computed values. Without a key, the panel shows *AI analysis unavailable* and the button is disabled.
 6. Enter custom row/column values, for example an edge cell, to see immediate boundary termination. Lower **Max iterations** to 5 to see the iteration cap trigger.
 
 ## Known limitations

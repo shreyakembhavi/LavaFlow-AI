@@ -1,9 +1,13 @@
-"""Meta Model API client for grounded interpretation of simulation results.
+"""LLM client for grounded interpretation of simulation results.
 
-Uses the documented Responses endpoint (``POST {base}/responses``) with a
-Bearer ``MODEL_API_KEY``. The key is read from the server-side environment and
-never sent to the browser. If no key is configured, or the call fails, the
-caller gets ``available=False`` with a reason - never a substitute answer.
+Calls any OpenAI-compatible Chat Completions API (``POST {base}/chat/completions``)
+with a Bearer ``LLM_API_KEY``. The default provider is Groq. The key is read from
+the server-side environment and never sent to the browser. If no key is
+configured, or the call fails, the caller gets ``available=False`` with a
+reason, never a substitute answer.
+
+The LLM only explains results that deterministic code has already computed.
+It never computes or predicts flow paths itself.
 """
 
 from __future__ import annotations
@@ -15,13 +19,14 @@ from dataclasses import dataclass
 
 import requests
 
-DEFAULT_BASE_URL = "https://api.meta.ai/v1"
-DEFAULT_MODEL = "muse-spark-1.3"
+DEFAULT_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_MODEL = "openai/gpt-oss-120b"
 REQUEST_TIMEOUT_S = 120
 
 SYSTEM_INSTRUCTIONS = """You are a careful computational geoscience assistant reviewing the output of a \
-simplified lava-flow pathway simulator. You receive JSON describing a synthetic terrain and a \
-deterministic D8 steepest-descent path computed from it.
+simplified lava-flow pathway simulator. You receive JSON describing a terrain and one or more \
+deterministic downhill paths computed from it. The JSON says whether the terrain is synthetic \
+or real; describe it only as the JSON does.
 
 Rules:
 - Ground every statement in the supplied JSON. Quote the specific numbers you rely on \
@@ -30,7 +35,7 @@ Rules:
 or likelihoods of impact. The model cannot support them.
 - Do NOT invent terrain features, data, or measurements that are not in the JSON. If something \
 is unknown, say it is unknown.
-- The terrain is synthetic. Do not relate it to any real volcano or location.
+- If the terrain is synthetic, do not relate it to any real volcano or location.
 - Be concise and technical. Use these Markdown sections exactly:
   ### Terrain influences
   ### Path interpretation
@@ -57,9 +62,9 @@ class AnalysisResult:
 
 def get_config() -> dict:
     return {
-        "api_key": os.environ.get("MODEL_API_KEY", "").strip(),
-        "base_url": os.environ.get("META_API_BASE_URL", DEFAULT_BASE_URL).rstrip("/"),
-        "model": os.environ.get("META_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
+        "api_key": os.environ.get("LLM_API_KEY", "").strip(),
+        "base_url": os.environ.get("LLM_BASE_URL", DEFAULT_BASE_URL).strip().rstrip("/") or DEFAULT_BASE_URL,
+        "model": os.environ.get("LLM_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL,
     }
 
 
@@ -77,15 +82,15 @@ def build_prompt(payload: dict) -> str:
 
 
 def extract_output_text(body: dict) -> str:
-    """Concatenate ``output_text`` blocks from message items in a Responses API body."""
-    parts = []
-    for item in body.get("output", []) or []:
-        if item.get("type") != "message":
-            continue
-        for block in item.get("content", []) or []:
-            if block.get("type") == "output_text" and block.get("text"):
-                parts.append(block["text"])
-    return "\n".join(parts).strip()
+    """Return the assistant text from a Chat Completions response body."""
+    choices = body.get("choices") or []
+    if not choices:
+        return ""
+    message = choices[0].get("message") or {}
+    content = message.get("content") or ""
+    if isinstance(content, list):  # some providers return content parts
+        content = "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return str(content).strip()
 
 
 def analyze(payload: dict, session: requests.Session | None = None) -> AnalysisResult:
@@ -93,50 +98,54 @@ def analyze(payload: dict, session: requests.Session | None = None) -> AnalysisR
     if not cfg["api_key"]:
         return AnalysisResult(
             available=False,
-            reason="MODEL_API_KEY is not set on the server. AI analysis is unavailable; "
+            reason="LLM_API_KEY is not set on the server. AI analysis is unavailable; "
             "the simulation results above are unaffected.",
         )
 
     body = {
         "model": cfg["model"],
-        "instructions": SYSTEM_INSTRUCTIONS,
-        "input": build_prompt(payload),
-        "reasoning": {"effort": "low"},
-        "max_output_tokens": 4000,
-        "store": False,
+        "messages": [
+            {"role": "system", "content": SYSTEM_INSTRUCTIONS},
+            {"role": "user", "content": build_prompt(payload)},
+        ],
+        "temperature": 0.2,
+        "max_tokens": 2000,
     }
     http = session or requests
     try:
         resp = http.post(
-            f"{cfg['base_url']}/responses",
+            f"{cfg['base_url']}/chat/completions",
             headers={"Authorization": f"Bearer {cfg['api_key']}", "Content-Type": "application/json"},
             json=body,
             timeout=REQUEST_TIMEOUT_S,
         )
     except requests.RequestException as exc:
-        return AnalysisResult(available=False, model=cfg["model"], reason=f"Network error calling Meta Model API: {exc}")
+        return AnalysisResult(available=False, model=cfg["model"], reason=f"Network error calling the LLM API: {exc}")
 
     if resp.status_code != 200:
         detail = ""
         try:
             err = resp.json().get("error", {})
-            detail = err.get("message") or err.get("code") or ""
+            detail = (err.get("message") or err.get("code") or "") if isinstance(err, dict) else str(err)
         except ValueError:
             detail = resp.text[:300]
         return AnalysisResult(
             available=False,
             model=cfg["model"],
-            reason=f"Meta Model API returned HTTP {resp.status_code}. {detail}".strip(),
+            reason=f"LLM API returned HTTP {resp.status_code}. {detail}".strip(),
         )
 
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError:
+        return AnalysisResult(available=False, model=cfg["model"], reason="LLM API returned a non-JSON response.")
     text = extract_output_text(data)
     if not text:
-        status = data.get("status", "unknown")
+        finish = ((data.get("choices") or [{}])[0] or {}).get("finish_reason", "unknown")
         return AnalysisResult(
             available=False,
             model=cfg["model"],
-            reason=f"Meta Model API returned no text output (status: {status}).",
+            reason=f"LLM API returned no text output (finish reason: {finish}).",
         )
     return AnalysisResult(
         available=True,

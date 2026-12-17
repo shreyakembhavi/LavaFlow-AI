@@ -1,0 +1,32 @@
+[project]
+name = "lavaflow-ai"
+version = "0.2.0.dev0"
+description = "Open, reproducible lava-flow path benchmark for Kīlauea 2018, with an interactive 3D explorer and AI explanations."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "streamlit>=1.46",
+    "plotly>=5.20",
+    "requests>=2.31",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.6"]
+
+[tool.setuptools]
+packages = ["lavaflow", "lavaflow.llm"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+ignore = ["E501"]  # long prose strings in the UI and payload

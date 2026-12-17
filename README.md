@@ -1,38 +1,50 @@
-# LavaFlow AI — Terrain Intelligence
+# LavaFlow AI
 
-An interactive scientific demonstration that simulates simplified downhill lava-flow pathways across a synthetic volcanic terrain, then uses a **Meta model** (via the Meta Model API) to interpret the computed results.
+An open, reproducible lava-flow path benchmark for the 2018 eruption of Kīlauea, with an interactive 3D explorer and an AI layer that explains results.
 
-Built for the Meta Global AI Developer Hackathon (Indie Developer track).
+The idea: start simulated lava paths at the real 2018 fissures, on terrain mapped *before* the eruption, and measure how well they match where the lava actually went. Terrain code makes the prediction. The language model only explains it.
 
-> **Not a hazard forecast.** The terrain is synthetic and the flow model is purely geometric. Nothing here estimates real-world risk, probability, or timing.
+> **Not a hazard forecast.** Nothing here estimates real-world risk, probability, or timing, and nothing here should guide safety decisions.
 
-## Project status
+The project began as a submission to the Meta Global AI Developer Hackathon 2026 (Indie Developer track) and is now being developed into an open-source research tool.
 
-| Component | Status |
+## Status
+
+| Area | Status |
 | --- | --- |
-| Terrain generation, flow-path simulation, 2D/3D visualization | **Working**; covered by unit tests |
-| Meta Model API analysis | **Implemented but not yet verified with a real response.** API credentials had not arrived by the submission deadline. |
+| Synthetic terrain, D8 flow paths, neighbour sensitivity, 2D/3D Streamlit demo | **Working**, unit-tested |
+| LLM explanation client (OpenAI-compatible, Groq by default) | **Implemented**, tested with mocked HTTP; live call not yet verified |
+| Kīlauea data pipeline (pre-eruption DEM, 2018 flow outlines) | In progress |
+| Benchmark scoring (hit rate, false alarm, Jaccard overlap) | In progress |
+| FastAPI backend and 3D web app | In progress |
+| Multi-path model, CNN emulator | Planned |
 
-What has and hasn't been verified for the Meta integration:
+See [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/DATA_SOURCES.md](docs/DATA_SOURCES.md).
 
-- The endpoint, auth header, and request format follow the official Meta Model API docs.
-- A live request to `https://api.meta.ai/v1/responses` with an invalid key returned `HTTP 401`. This confirms the endpoint is reachable and that the app shows the error instead of a fake answer.
-- Request construction, response parsing, no-key behaviour, and error handling are unit-tested against mocked HTTP responses.
-- **Not verified:** a successful authenticated call and parsing of a real model response. Until a key is configured, the app labels AI analysis as *unavailable* and shows no AI-generated text.
+## Repository layout
 
----
+```
+lavaflow/        core library: terrain, D8 flow paths, report payload, llm/ client
+data/            download and preprocessing scripts (raw/ and processed/ are gitignored)
+benchmark/       scoring code and results
+api/             FastAPI backend (planned)
+web/             3D frontend (planned)
+docs/            roadmap and data sources
+app.py           legacy Streamlit demo on synthetic terrain
+tests/           pytest suite
+```
 
-## What it does
+## The current prototype (synthetic terrain)
 
 1. **Generates a deterministic volcanic elevation grid** (100 × 100 cells). It includes a stratovolcano cone, a summit crater breached to the south-south-east, five radial erosion valleys, a parasitic cone, a closed basin, and a regional tilt.
 2. **Traces a downhill flow path** from any eruption source cell using D8 steepest descent, with an explicit iteration cap and loop protection. Optionally, it traces paths from the 8 neighbouring cells to show how sensitive the result is to the exact source position.
 3. **Visualizes** the result on an interactive Plotly elevation heatmap with contours, a 3D surface view, and an elevation profile along the path.
 4. **Extracts structured results**: source elevation, path coordinates, elevation change, path length in grid units, straight-line displacement, mean slope, and the termination reason (local minimum, grid boundary, loop, or iteration cap).
-5. **Sends the structured JSON to a Meta model**, which explains how the terrain shaped the path, what the result means within the model, and its limitations. The model is instructed to ground every claim in the supplied numbers and never to produce probabilities. The UI also flags any probability-like wording that slips through.
+5. **Sends the structured JSON to an LLM** (any OpenAI-compatible provider; Groq by default), which explains how the terrain shaped the path, what the result means within the model, and its limitations. The model is instructed to ground every claim in the supplied numbers and never to produce probabilities. The UI also flags any probability-like wording that slips through.
 
 The flow path is computed entirely by deterministic code. The LLM only interprets results; it never computes them.
 
-## Architecture
+### Architecture
 
 ```
 app.py                    Streamlit UI (simulation panel, AI panel, limitations)
@@ -40,25 +52,25 @@ lavaflow/
   terrain.py              Deterministic synthetic terrain + feature metadata
   flow.py                 D8 steepest-descent path tracing, termination logic, sensitivity
   report.py               Builds the structured JSON payload (results + terrain context)
-  meta_client.py          Server-side Meta Model API client (Responses API)
+  llm/client.py           Provider-agnostic LLM client (OpenAI-compatible)
 tests/
   test_flow.py            Path correctness, termination, determinism
-  test_meta_client.py     Request shape, no-key behaviour, error handling (mocked HTTP)
+  test_llm_client.py      Request shape, no-key behaviour, error handling (mocked HTTP)
 ```
 
 Data flow:
 
 ```
-generate_terrain() ──► trace_flow_path() ──► build_analysis_payload() ──► meta_client.analyze()
+generate_terrain() ──► trace_flow_path() ──► build_analysis_payload() ──► llm.analyze()
         │                     │                        │                          │
         └──── Plotly heatmap / 3D / profile ◄──────────┘          Markdown interpretation panel
 ```
 
-The API key is read from the server environment (`.env`) inside the Streamlit Python process. It is never sent to the browser.
+The LLM API key is read from the server environment (`.env`) inside the Streamlit Python process. It is never sent to the browser.
 
-## Algorithms
+### Algorithms
 
-### Terrain (`lavaflow/terrain.py`)
+#### Terrain (`lavaflow/terrain.py`)
 
 The grid is built only from analytic functions; no random numbers are used, so every run produces exactly the same terrain:
 
@@ -70,7 +82,7 @@ The grid is built only from analytic functions; no random numbers are used, so e
 
 Row 0 is the northern edge and column 0 is the western edge. One cell is one grid unit.
 
-### Flow path (`lavaflow/flow.py`)
+#### Flow path (`lavaflow/flow.py`)
 
 D8 steepest descent:
 
@@ -84,62 +96,43 @@ D8 steepest descent:
 
 Because every move strictly lowers the elevation, a path can never revisit a cell, so it always ends within at most `rows × cols` steps. The tests check this for a sweep of source cells across the whole grid.
 
-## Meta model integration
+### AI explanation layer
 
-The integration follows the official [Meta Model API docs](https://llama.developer.meta.com/docs/quickstart):
+`lavaflow/llm/client.py` calls any OpenAI-compatible Chat Completions API with plain `requests`.
 
-| Item | Value |
+| Setting | Default |
 | --- | --- |
-| Endpoint | `POST https://api.meta.ai/v1/responses` (Responses API) |
-| Auth | `Authorization: Bearer $MODEL_API_KEY` |
-| Default model | `muse-spark-1.3` (see the [models page](https://llama.developer.meta.com/docs/models)) |
-| Request | `model`, `instructions` (grounding rules), `input` (JSON payload), `reasoning.effort: "low"`, `max_output_tokens`, `store: false` |
-| Response parsing | Concatenates `output_text` blocks from `message` items in `output` |
+| `LLM_API_KEY` | none (AI features are off without it) |
+| `LLM_BASE_URL` | `https://api.groq.com/openai/v1` |
+| `LLM_MODEL` | `openai/gpt-oss-120b` |
 
-It uses plain `requests`, so no SDK dependency is needed. You can override the model and base URL with `META_MODEL` and `META_API_BASE_URL`.
-
-**Grounding rules** sent as `instructions`:
+**Grounding rules** sent as the system prompt:
 - Quote the specific computed numbers.
 - Never state probabilities, risk levels, or likelihoods.
 - Don't invent features.
-- Don't link the terrain to any real volcano.
+- Describe the terrain only as the payload does (synthetic or real).
 
-The payload also describes the source and end cells: distance and bearing from the summit, the nearest radial valley, distances to the basin and parasitic cone, and local relief. This lets the model explain *why* a path went where it did, using real geometry.
+**Without a key:** the simulator works fully. The AI panel is labelled *unavailable* and no substitute text is shown. API errors are displayed as errors.
 
-**Without credentials:** the simulator works fully. The AI panel is clearly labelled *unavailable*, the button is disabled, and no substitute text is ever shown. API errors (such as a 401) are displayed as errors, not replaced by a fake response.
+A live call to the provider has not yet been verified in this repo; the client is tested against mocked HTTP responses.
 
 ## Setup
 
-Requires Python 3.10+ (tested on Python 3.14).
+Requires Python 3.10+.
 
 ```bash
-git clone <this-repo> lavaflow-ai && cd lavaflow-ai
+git clone https://github.com/shreyakembhavi/LavaFlow-AI.git && cd LavaFlow-AI
 python -m venv .venv
 # Windows: .venv\Scripts\activate    macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 
 cp .env.example .env        # Windows: copy .env.example .env
-# edit .env and set MODEL_API_KEY=<your Meta Model API key>
+# optional: set LLM_API_KEY to enable AI explanations
 
-streamlit run app.py
+streamlit run app.py        # legacy demo at http://localhost:8501
+python -m pytest            # tests
+ruff check .                # lint
 ```
-
-Open http://localhost:8501.
-
-Run the tests:
-
-```bash
-python -m pytest -q
-```
-
-## Demo instructions
-
-1. Start the app. Pick the preset **Summit crater (breached to SSE)** and press **Run Simulation**. The path leaves the crater through the breach, follows the 165° valley, and exits at the southern grid boundary.
-2. Switch to **South-west flank (toward closed basin)** and run it. The path ends at a **local minimum** inside the closed basin.
-3. Keep **Trace 8 neighbouring sources** on to see the sensitivity paths (pale lines). Note how many distinct end cells they reach.
-4. Open the **3D terrain** tab to see the path draped on the surface.
-5. With `MODEL_API_KEY` configured, press **Generate Meta AI analysis** for a grounded interpretation that cites the computed values. Without a key, the panel shows *AI analysis unavailable* and the button is disabled.
-6. Enter custom row/column values, for example an edge cell, to see immediate boundary termination. Lower **Max iterations** to 5 to see the iteration cap trigger.
 
 ## Known limitations
 

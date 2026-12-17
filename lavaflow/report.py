@@ -68,7 +68,9 @@ def build_analysis_payload(
     features: TerrainFeatures,
     primary: FlowResult,
     sensitivity: list[FlowResult] | None = None,
+    terrain_kind: str = "synthetic",
 ) -> dict:
+    """Build the JSON the LLM explains. ``terrain_kind`` is "synthetic" or "real" (e.g. a DEM)."""
     profile = list(zip([list(p) for p in primary.path], primary.path_elevations_m))
     return {
         "model_description": {
@@ -77,6 +79,7 @@ def build_analysis_payload(
             "not_modelled": ["viscosity", "cooling/solidification", "effusion rate", "flow thickness and spreading",
                              "levee/channel formation", "topographic change from deposits", "real DEM data"],
         },
+        "terrain_kind": terrain_kind,
         "terrain": features.to_dict(),
         "grid_elevation_range_m": [round(float(elevation.min()), 2), round(float(elevation.max()), 2)],
         "source_context": describe_cell(elevation, features, primary.source),
